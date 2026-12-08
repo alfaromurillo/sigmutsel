@@ -8,8 +8,8 @@ The tutorial is in [`tutorials/`](tutorials/):
   tumor and variant, selection coefficients for genes, channels and
   variants with their intervals, the selection call and its strength,
   and two research projects (frequency is not selection; selection in
-  smokers and never-smokers). About 80 minutes on a desktop; every
-  step's runtime and memory is stated.
+  HPV-positive and HPV-negative tumors). About 80 minutes on a
+  desktop; every step's runtime and memory is stated.
 
 The previous version of this page walked through the older
 single-channel models (`compute_mu_gs`, `estimate_cov_effects`,

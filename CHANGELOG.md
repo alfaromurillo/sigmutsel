@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+The first release on PyPI (`pip install sigmutsel`). Every model of
+the articles' production refits was fitted with a commit of this
+release's history (`2e88197`), and each saved model records which.
+
 ### Changed
 - `figures.comparison_with_observed(expected, observed, save=None,
   show=True)` saves to the path given in `save` and returns the figure.

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "setuptools-scm>=8.0", "wheel"]
+requires = ["setuptools>=77.0", "setuptools-scm>=8.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,12 +10,17 @@ authors = [
 ]
 description = "Signature based mutation rate estimation and selection inference in cancer"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+keywords = ["cancer genomics", "somatic mutation", "mutation rate", "selection", "mutational signatures", "TCGA"]
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
-    "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
@@ -54,6 +59,9 @@ sigmutsel-check-data = "sigmutsel.locations:print_data_status"
 Homepage = "https://github.com/alfaromurillo/sigmutsel"
 Repository = "https://github.com/alfaromurillo/sigmutsel"
 Issues = "https://github.com/alfaromurillo/sigmutsel/issues"
+Documentation = "https://github.com/alfaromurillo/sigmutsel/blob/master/docs/api.md"
+Tutorial = "https://github.com/alfaromurillo/sigmutsel/blob/master/tutorials/selection_in_hnsc.md"
+Changelog = "https://github.com/alfaromurillo/sigmutsel/blob/master/CHANGELOG.md"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

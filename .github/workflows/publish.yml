@@ -1,5 +1,10 @@
 name: Publish to PyPI
 
+# Triggered by publishing a GitHub release whose tag starts with v;
+# pushing a tag alone publishes nothing. Uploads with PyPI trusted
+# publishing (OIDC): PyPI trusts this repository's publish.yml in the
+# `pypi` environment, so no token or secret is stored anywhere.
+
 on:
   release:
     types: [published]
@@ -10,6 +15,11 @@ jobs:
     # data-germline-mask must not try to publish.
     if: startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/sigmutsel
+    permissions:
+      id-token: write
 
     steps:
     - uses: actions/checkout@v4
@@ -23,17 +33,19 @@ jobs:
       with:
         python-version: '3.12'
 
-    - name: Install dependencies
+    - name: Build package
       run: |
         python -m pip install --upgrade pip
         pip install build twine
+        python -m build
+        twine check --strict dist/*
 
-    - name: Build package
-      run: python -m build
+    - name: Check the version is the tag's
+      env:
+        TAG: ${{ github.event.release.tag_name }}
+      run: |
+        ls dist/
+        test -f "dist/sigmutsel-${TAG#v}.tar.gz"
 
     - name: Publish to PyPI
-      env:
-        TWINE_USERNAME: __token__
-        TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-      run: |
-        twine upload dist/*
+      uses: pypa/gh-action-pypi-publish@release/v1

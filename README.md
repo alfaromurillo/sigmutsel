@@ -28,7 +28,7 @@ It provides:
 
 ## Start here: the tutorial
 
-**[tutorials/selection_in_hnsc.md](tutorials/selection_in_hnsc.md)**
+**[tutorials/selection_in_hnsc.md](https://github.com/alfaromurillo/sigmutsel/blob/master/tutorials/selection_in_hnsc.md)**
 goes from a public TCGA cohort (head and neck cancer, downloaded from
 the GDC) to rates, selection coefficients, the selection call, and two
 small research projects: a frequent mutation that is mostly mutation
@@ -78,7 +78,7 @@ The versions sigmutsel is tested with are pinned in
 `ci/constraints-pinned.txt`; to install exactly those,
 `pip install -c ci/constraints-pinned.txt .` from a clone. For
 development, `pip install -e ".[dev]"` (see
-[CONTRIBUTING.md](CONTRIBUTING.md)). [SETUP_GUIDE.md](SETUP_GUIDE.md)
+[CONTRIBUTING.md](https://github.com/alfaromurillo/sigmutsel/blob/master/CONTRIBUTING.md)). [SETUP_GUIDE.md](https://github.com/alfaromurillo/sigmutsel/blob/master/SETUP_GUIDE.md)
 has the reference files in detail.
 
 ## Quick start
@@ -187,7 +187,7 @@ samples).
 
 ## API reference
 
-[docs/api.md](docs/api.md), generated from the code (signatures and
+[docs/api.md](https://github.com/alfaromurillo/sigmutsel/blob/master/docs/api.md), generated from the code (signatures and
 defaults are the code's): the functions of the tutorial's workflow in
 full, then a one-line summary of every other public name.
 
@@ -216,7 +216,7 @@ full, then a one-line summary of every other public name.
 
 ## License
 
-MIT License, see [LICENSE](LICENSE).
+MIT License, see [LICENSE](https://github.com/alfaromurillo/sigmutsel/blob/master/LICENSE).
 
 ## Citation
 
@@ -228,6 +228,6 @@ If you use this software in your research, please cite:
 
 ## Contributing and support
 
-Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are welcome; see [CONTRIBUTING.md](https://github.com/alfaromurillo/sigmutsel/blob/master/CONTRIBUTING.md).
 For questions and issues, use the
 [GitHub issue tracker](https://github.com/alfaromurillo/sigmutsel/issues).

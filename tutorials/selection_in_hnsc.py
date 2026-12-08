@@ -58,8 +58,7 @@
 # ```sh
 # python3.12 -m venv sigmutsel_env
 # source sigmutsel_env/bin/activate
-# pip install git+https://github.com/alfaromurillo/sigmutsel.git \
-#     git+https://github.com/alfaromurillo/sigmutselcovs.git
+# pip install sigmutsel sigmutselcovs
 # sigmutsel-setup        # reference data + the GRCh38 genome, once
 # sigmutsel-check-data   # every line should say "Found"
 # ```

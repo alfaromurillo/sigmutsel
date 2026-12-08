@@ -51,7 +51,7 @@ Python 3.12, Linux or macOS. Use a fresh virtual environment:
 ```bash
 python3.12 -m venv sigmutsel_env
 source sigmutsel_env/bin/activate
-pip install git+https://github.com/alfaromurillo/sigmutsel.git
+pip install sigmutsel
 sigmutsel-setup        # reference data and the GRCh38 genome, once
 sigmutsel-check-data   # every line should say "Found"
 ```

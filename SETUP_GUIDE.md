@@ -7,7 +7,7 @@ check it.
 ## In short
 
 ```bash
-pip install git+https://github.com/alfaromurillo/sigmutsel.git
+pip install sigmutsel
 sigmutsel-setup        # or: python -m sigmutsel setup
 sigmutsel-check-data   # or: python -m sigmutsel check-data
 ```

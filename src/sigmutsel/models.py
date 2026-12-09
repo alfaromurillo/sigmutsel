@@ -6054,11 +6054,15 @@ class Model:
             # opportunity (see :meth:`MutationDataset.set_assays`).
             assays = ds.assays
             core = np.zeros(types.shape)
+            parts = []
             for name, tumors in groups.items():
                 cap = capture_weights(models, _cap(assays[name]))[0]
-                core += expected_of(
+                part = expected_of(
                     alive * cap[idx][:, None], mt.loc[tumors]
                 )
+                core += part
+                if method == "within" and len(groups) > 1:
+                    parts.append(part)
         else:
             if ds.capture is not None:
                 # The capture observability is part of the opportunity
@@ -6095,6 +6099,7 @@ class Model:
         g_alt = db["Tumor_Seq_Allele2"].map(code).to_numpy()
         ok = found & ~pd.isna(g_alt)
         rows = rows[ok]
+        c_tumor = db["Tumor_Sample_Barcode"].to_numpy()[ok]
         c_alt = g_alt[ok].astype(np.int64)
         c_alt = np.where(minus[rows], 3 - c_alt, c_alt)
         k = (c_alt - ref[rows]) % 4 - 1
@@ -6125,6 +6130,23 @@ class Model:
             )
             ds.set_site_weights(sw)
         else:
+            call_groups = None
+            if groups is not None and len(groups) > 1:
+                # Each assay's (type) opportunity is renormalised on
+                # its own: the expectation by assay, each call in its
+                # tumor's.
+                expected = np.stack(
+                    [p * is_pas[:, None] for p in parts]
+                )
+                del parts
+                of = {
+                    t: i
+                    for i, tumors in enumerate(groups.values())
+                    for t in tumors
+                }
+                call_groups = np.array(
+                    [of[t] for t in c_tumor[good]], dtype=np.int64
+                )
             sw = self._set_site_weights_within(
                 models,
                 idx,
@@ -6135,6 +6157,7 @@ class Model:
                 expected,
                 rows[good],
                 k[good],
+                call_groups,
                 cpg,
                 cpg_prior,
                 distance,
@@ -6160,6 +6183,7 @@ class Model:
         expected,
         call_rows,
         call_alts,
+        call_groups,
         cpg,
         cpg_prior,
         distance,
@@ -6202,6 +6226,7 @@ class Model:
             cpg=cpg,
             cpg_prior=cpg_prior,
             priors=priors,
+            call_groups=call_groups,
         )
         if distance == "edge":
             edge = tuple(float(v) for v in fit.factors["edge"])

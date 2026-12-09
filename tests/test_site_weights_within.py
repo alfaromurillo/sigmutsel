@@ -186,6 +186,48 @@ def test_a_level_shared_by_a_gene_is_held_and_cells_are_exact():
     assert np.isfinite(weights_at(dbin, orient, types, sw)).all()
 
 
+def test_proportional_assay_groups_change_nothing():
+    # One group's expectation split 30:70 into two assays, the calls
+    # spread over them at random: each (type, assay) is renormalised on
+    # its own, which for proportional groups is the ungrouped fit.
+    rng = np.random.default_rng(9)
+    n_sites, n_genes = 20_000, 200
+    gene = np.sort(rng.integers(0, n_genes, n_sites))
+    dbin = rng.integers(0, 7, n_sites)
+    orient = rng.integers(0, 2, n_sites)
+    types = rng.integers(0, 96, (n_sites, 3))
+    E = rng.gamma(1.0, 1.0, (n_sites, 3)) * 0.05
+    u = np.exp(0.3 * np.sin(np.arange(8)))
+    lam = (
+        E
+        * u[dbin][:, None]
+        * rng.gamma(2.0, 1.0, n_genes)[gene][:, None]
+    )
+    counts = rng.poisson(lam)
+    r, a = np.nonzero(counts)
+    rows = np.repeat(r, counts[r, a])
+    alts = np.repeat(a, counts[r, a])
+    args = (dbin, orient, types)
+    one, _ = fit_site_weights_within_sites(
+        *args, E, rows, alts, gene, distance="junction"
+    )
+    two, _ = fit_site_weights_within_sites(
+        *args,
+        np.stack([0.3 * E, 0.7 * E]),
+        rows,
+        alts,
+        gene,
+        distance="junction",
+        call_groups=rng.integers(0, 2, len(rows)),
+    )
+    np.testing.assert_allclose(two.distance, one.distance, rtol=1e-4)
+    np.testing.assert_allclose(two.strand, one.strand, rtol=1e-4)
+    with pytest.raises(ValueError, match="call_groups"):
+        fit_site_weights_within_sites(
+            *args, np.stack([E, E]), rows, alts, gene
+        )
+
+
 def test_target_edge_distance_and_bins():
     merged = {"chr1": (np.array([100, 1000]), np.array([110, 1400]))}
     # 1-based positions: 101 is the first base of [100, 110).

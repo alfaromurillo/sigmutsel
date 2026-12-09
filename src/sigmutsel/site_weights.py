@@ -980,6 +980,7 @@ def fit_site_weights_within_sites(
     cpg_prior=None,
     priors=None,
     ridge_sd=1.0,
+    call_groups=None,
 ):
     """:func:`fit_site_weights_within` from per-site arrays.
 
@@ -994,6 +995,11 @@ def fit_site_weights_within_sites(
     term. ``priors``: family ("distance", "edge", "strand") ->
     ``(mean, sd)`` of its centred log factors (:data:`WITHIN_CENTRE`).
 
+    With several assays, ``expected`` may carry a leading axis, one
+    slice per group of tumors (groups x sites x 3), and
+    ``call_groups`` gives each call's group: each (type, group) is
+    then renormalised on its own, as each assay's opportunity is.
+
     Returns
     -------
     (SiteWeights, WithinGeneFit)
@@ -1002,8 +1008,15 @@ def fit_site_weights_within_sites(
         factor when ``distance="edge"``.
     """
     cls_orient = CLASS_OF[types] * 2 + np.asarray(orient)[:, None]
-    observed = np.zeros(types.shape)
-    np.add.at(observed, (call_rows, call_alts), 1.0)
+    expected = np.asarray(expected, dtype=float)
+    if expected.ndim == 2:
+        expected = expected[None]
+        call_groups = np.zeros(len(call_rows), dtype=np.int64)
+    elif call_groups is None:
+        raise ValueError("Grouped expectations need call_groups.")
+    n_groups = expected.shape[0]
+    observed = np.zeros(expected.shape)
+    np.add.at(observed, (call_groups, call_rows, call_alts), 1.0)
     keep = expected > 0
     if (observed[~keep] > 0).any():
         raise ValueError(
@@ -1034,19 +1047,24 @@ def fit_site_weights_within_sites(
         raise ValueError(
             f"distance: junction, edge or None, not {distance!r}"
         )
-    key = (
-        ((ex_el.astype(np.int64) * 96 + types) * 12 + cls_orient) * 8
-        + lev
-    )[keep]
+    key2 = (
+        (ex_el.astype(np.int64) * 96 + types) * 12 + cls_orient
+    ) * 8 + lev
     del ex_el
+    key = np.concatenate(
+        [key2[keep[k]] * n_groups + k for k in range(n_groups)]
+    )
+    del key2
     uniq, first_idx, inv = np.unique(
         key, return_index=True, return_inverse=True
     )
-    flat = np.flatnonzero(keep.ravel())[first_idx]
+    flat_g = np.flatnonzero(keep.ravel())[first_idx]
+    grp = flat_g // types.size
+    flat = flat_g % types.size
     site = flat // 3
     E = np.bincount(inv, expected[keep], len(uniq))
     O = np.bincount(inv, observed[keep], len(uniq))
-    ty = types.ravel()[flat]
+    ty = types.ravel()[flat] * n_groups + grp
     levels = {"strand": (cls_orient.ravel()[flat], 12)}
     fixed = None
     fam = {"junction": "distance", "edge": "edge"}.get(distance)

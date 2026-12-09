@@ -1575,13 +1575,13 @@ method : {"raking", "within"}, default "raking"
     free rate per gene
     (:func:`site_weights.fit_site_weights_within_sites`), so no
     factor can absorb a gene-level rate difference.
-distance : {"junction", "edge", None}, default "junction"
+distance : {"junction", "edge", "both", None}, default "junction"
     For ``method="within"``: the distance factor by exon
     junction (:data:`site_weights.DIST_LABELS`, the single-exon
     bin held at 1), by capture-target edge (the factor goes into
     every assay's :class:`capture.CaptureTerritory` as ``edge``,
     and the site weights' distance factor is 1; the assays must
-    share one target BED), or none.
+    share one target BED), both ("both") or none.
 priors : dict, optional
     For ``method="within"``: family ("distance", "edge",
     "strand") -> ``(mean, sd)`` of its centred log factors, e.g.

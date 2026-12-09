@@ -5930,13 +5930,13 @@ class Model:
             free rate per gene
             (:func:`site_weights.fit_site_weights_within_sites`), so no
             factor can absorb a gene-level rate difference.
-        distance : {"junction", "edge", None}, default "junction"
+        distance : {"junction", "edge", "both", None}, default "junction"
             For ``method="within"``: the distance factor by exon
             junction (:data:`site_weights.DIST_LABELS`, the single-exon
             bin held at 1), by capture-target edge (the factor goes into
             every assay's :class:`capture.CaptureTerritory` as ``edge``,
             and the site weights' distance factor is 1; the assays must
-            share one target BED), or none.
+            share one target BED), both ("both") or none.
         priors : dict, optional
             For ``method="within"``: family ("distance", "edge",
             "strand") -> ``(mean, sd)`` of its centred log factors, e.g.
@@ -5976,7 +5976,10 @@ class Model:
             raise ValueError(
                 'method="raking" fits the junction distance.'
             )
-        strip_edge = method == "within" and distance == "edge"
+        strip_edge = method == "within" and distance in (
+            "edge",
+            "both",
+        )
 
         def _cap(c):
             # The expectation the edge factor is fitted against has none.
@@ -6198,7 +6201,7 @@ class Model:
 
         ds = self.dataset
         ebin = None
-        if distance == "edge":
+        if distance in ("edge", "both"):
             caps = ds.assays if with_assays else {"_": ds.capture}
             if None in caps.values():
                 raise ValueError(
@@ -6228,7 +6231,7 @@ class Model:
             priors=priors,
             call_groups=call_groups,
         )
-        if distance == "edge":
+        if distance in ("edge", "both"):
             edge = tuple(float(v) for v in fit.factors["edge"])
             if with_assays:
                 params = ds._channel_universe or {}

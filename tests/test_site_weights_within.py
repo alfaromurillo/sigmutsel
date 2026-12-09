@@ -228,6 +228,47 @@ def test_proportional_assay_groups_change_nothing():
         )
 
 
+def test_junction_and_edge_together():
+    rng = np.random.default_rng(11)
+    n_sites, n_genes = 60_000, 300
+    gene = np.sort(rng.integers(0, n_genes, n_sites))
+    dbin = rng.integers(0, 7, n_sites)
+    ebin = rng.integers(0, 8, n_sites)
+    orient = rng.integers(0, 2, n_sites)
+    types = rng.integers(0, 96, (n_sites, 3))
+    E = rng.gamma(1.0, 1.0, (n_sites, 3)) * 0.05
+    u = np.exp(0.25 * np.cos(np.arange(8)))
+    t = np.exp(np.linspace(-0.3, 0.2, 8))
+    lam = (
+        E
+        * (u[dbin] * t[ebin])[:, None]
+        * rng.gamma(2.0, 1.0, n_genes)[gene][:, None]
+    )
+    counts = rng.poisson(lam)
+    r, a = np.nonzero(counts)
+    sw, fit = fit_site_weights_within_sites(
+        dbin,
+        orient,
+        types,
+        E,
+        np.repeat(r, counts[r, a]),
+        np.repeat(a, counts[r, a]),
+        gene,
+        distance="both",
+        ebin=ebin,
+        ridge_sd=10,
+    )
+    np.testing.assert_allclose(sw.distance, fit.factors["distance"])
+    d = np.log(sw.distance[:7])
+    np.testing.assert_allclose(
+        d - d.mean(), np.log(u[:7]) - np.log(u[:7]).mean(), atol=0.08
+    )
+    e = np.log(fit.factors["edge"])
+    np.testing.assert_allclose(
+        e - e.mean(), np.log(t) - np.log(t).mean(), atol=0.08
+    )
+
+
 def test_target_edge_distance_and_bins():
     merged = {"chr1": (np.array([100, 1000]), np.array([110, 1400]))}
     # 1-based positions: 101 is the first base of [100, 110).

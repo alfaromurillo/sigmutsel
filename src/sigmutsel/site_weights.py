@@ -990,7 +990,8 @@ def fit_site_weights_within_sites(
     Elements are summed into cells sharing every label the likelihood
     reads, then the families are fitted jointly within genes:
     ``distance`` ("junction": :data:`DIST_LABELS`, the single-exon bin
-    held at 1; "edge": the capture-target edge bins; None: none), the
+    held at 1; "edge": the capture-target edge bins; "both": the two
+    together; None: none), the
     strand factor and, with ``cpg = (exon, gene, x_of_exon)``, the CpG
     term. ``priors``: family ("distance", "edge", "strand") ->
     ``(mean, sd)`` of its centred log factors (:data:`WITHIN_CENTRE`).
@@ -1035,21 +1036,24 @@ def fit_site_weights_within_sites(
         # No exons needed: the gene is the key's leading label.
         ex_el = np.broadcast_to(gene[:, None], types.shape)
         x_of_exon = np.zeros(1)
-    if distance == "junction":
-        lev = np.broadcast_to(np.asarray(dbin)[:, None], types.shape)
-    elif distance == "edge":
-        if ebin is None:
-            raise ValueError('distance="edge" needs ebin.')
-        lev = np.broadcast_to(np.asarray(ebin)[:, None], types.shape)
-    elif distance is None:
-        lev = np.zeros(types.shape, dtype=np.int64)
-    else:
+    if distance not in ("junction", "edge", "both", None):
         raise ValueError(
-            f"distance: junction, edge or None, not {distance!r}"
+            f"distance: junction, edge, both or None, not {distance!r}"
         )
+    if distance in ("edge", "both") and ebin is None:
+        raise ValueError(f"distance={distance!r} needs ebin.")
+    jb = np.asarray(dbin, dtype=np.int64)
+    eb = np.asarray(ebin, dtype=np.int64) if ebin is not None else 0
+    site_lev = {
+        "junction": jb,
+        "edge": eb,
+        "both": jb * 8 + eb,
+        None: np.zeros(len(jb), dtype=np.int64),
+    }[distance]
+    lev = np.broadcast_to(np.asarray(site_lev)[:, None], types.shape)
     key2 = (
         (ex_el.astype(np.int64) * 96 + types) * 12 + cls_orient
-    ) * 8 + lev
+    ) * 64 + lev
     del ex_el
     key = np.concatenate(
         [key2[keep[k]] * n_groups + k for k in range(n_groups)]
@@ -1067,11 +1071,13 @@ def fit_site_weights_within_sites(
     ty = types.ravel()[flat] * n_groups + grp
     levels = {"strand": (cls_orient.ravel()[flat], 12)}
     fixed = None
-    fam = {"junction": "distance", "edge": "edge"}.get(distance)
-    if fam is not None:
-        levels = {fam: (lev.ravel()[flat], 8), **levels}
-        if fam == "distance":
-            fixed = {"distance": [7]}
+    lev_c = lev.ravel()[flat]
+    if distance in ("edge", "both"):
+        levels = {"edge": (lev_c % 8, 8), **levels}
+    if distance in ("junction", "both"):
+        j_c = lev_c // 8 if distance == "both" else lev_c
+        levels = {"distance": (j_c, 8), **levels}
+        fixed = {"distance": [7]}
     x_el = (
         np.asarray(x_of_exon)[np.asarray(cpg[0])[site]]
         if cpg is not None
@@ -1094,7 +1100,7 @@ def fit_site_weights_within_sites(
     sw = SiteWeights(
         distance=(
             fit.factors["distance"]
-            if fam == "distance"
+            if "distance" in fit.factors
             else np.ones(8)
         ),
         strand=fit.factors["strand"],

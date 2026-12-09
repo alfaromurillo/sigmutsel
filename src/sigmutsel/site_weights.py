@@ -548,6 +548,545 @@ def _cpg_objective(
     return objective
 
 
+@dataclass
+class WithinGeneFit:
+    """Result of :func:`fit_site_weights_within`.
+
+    ``factors``: family name -> fitted factors, one per level,
+    normalised (see :func:`fit_site_weights_within`). ``cpg``: ``(a1,
+    a2)``. ``log_lik``: the within-gene log-likelihood at the fit (the
+    prior excluded); ``hessian``: the penalised objective's Hessian in
+    the free parameters, ``expand`` the matrix taking them to every log
+    factor (families in order, then the CpG pair; a fixed level is the
+    mean of its reference levels), so ``expand @ inv(hessian) @
+    expand.T`` is the covariance of the log factors.
+    """
+
+    factors: dict
+    cpg: np.ndarray
+    log_lik: float
+    n_calls: int
+    hessian: np.ndarray | None = None
+    converged: bool = True
+    expand: np.ndarray | None = None
+
+
+class _WithinGene:
+    """The within-gene likelihood of site factors, over flat elements.
+
+    Elements (one per site and alternate base, or any aggregate of
+    elements sharing every label) carry an expected count ``E`` (the
+    type rates alone, observability included), an observed count ``O``,
+    a gene, a normalisation group ``k`` (the type, or type x assay: the
+    group whose total the rate model keeps, ``D_k``) and a level in each
+    factor family. The weight is ``w = exp(sum_f beta_f[level_f] +
+    1(CpG C>T) (a1 x + a2 x^2))``, a site's rate ``q = E w / Dn_k(w)``
+    with ``Dn_k(w) = sum_{k} E w / sum_{k} E`` over every element given
+    (whatever the genes fitted), and the log-likelihood the conditional
+    one of each fitted gene's calls over its elements:
+
+        L = sum_{c} O_c log q_c - sum_g O_g log sum_{c in g} q_c,
+
+    so each gene's own rate cancels (a Poisson model with a free rate
+    per gene, profiled). This is the likelihood the cross-fit scores.
+    """
+
+    def __init__(
+        self,
+        levels,
+        group,
+        gene,
+        expected,
+        observed,
+        is_cpg=None,
+        x=None,
+        fit_genes=None,
+    ):
+        self.fam = list(levels)
+        self.idx = [
+            np.asarray(levels[f][0], dtype=np.int64) for f in self.fam
+        ]
+        self.nlev = [int(levels[f][1]) for f in self.fam]
+        self.off = np.concatenate([[0], np.cumsum(self.nlev)])
+        self.k = np.asarray(group, dtype=np.int64)
+        self.nk = int(self.k.max()) + 1
+        self.g = np.asarray(gene, dtype=np.int64)
+        self.ng = int(self.g.max()) + 1
+        self.E = np.asarray(expected, dtype=float)
+        O = np.asarray(observed, dtype=float)
+        sel = np.ones(self.ng, dtype=bool)
+        if fit_genes is not None:
+            sel = np.zeros(self.ng, dtype=bool)
+            sel[np.asarray(fit_genes, dtype=np.int64)] = True
+        self.fit = sel[self.g]
+        self.O = np.where(self.fit, O, 0.0)
+        self.O_g = np.bincount(self.g, self.O, self.ng)
+        self.O_k = np.bincount(self.k, self.O, self.nk)
+        self.E_k = np.bincount(self.k, self.E, self.nk)
+        self.has_cpg = is_cpg is not None
+        if self.has_cpg:
+            ct = np.asarray(is_cpg, dtype=bool)
+            xx = np.asarray(x, dtype=float)
+            self.Xc = np.column_stack([xx * ct, xx**2 * ct])
+        self.n_par = int(self.off[-1]) + (2 if self.has_cpg else 0)
+
+    def log_w(self, theta):
+        lw = np.zeros(len(self.E))
+        for j, ix in enumerate(self.idx):
+            lw += theta[self.off[j] : self.off[j + 1]][ix]
+        if self.has_cpg:
+            lw += self.Xc @ theta[self.off[-1] :]
+        return lw
+
+    def value_grad(self, theta):
+        lw = self.log_w(theta)
+        ew = self.E * np.exp(lw)
+        S_k = np.bincount(self.k, ew, self.nk)
+        Dn = np.divide(
+            S_k, self.E_k, out=np.ones(self.nk), where=self.E_k > 0
+        )
+        q = ew / Dn[self.k]
+        T_g = np.bincount(self.g, q, self.ng)
+        logD = np.log(np.maximum(Dn, 1e-300))
+        with np.errstate(divide="ignore"):
+            logT = np.where(self.O_g > 0, np.log(T_g), 0.0)
+        L = (
+            (self.O * lw).sum()
+            - (self.O_k * logD).sum()
+            - (self.O_g * logT).sum()
+        )
+        r = np.where(
+            self.fit,
+            np.divide(
+                self.O_g, T_g, out=np.zeros(self.ng), where=T_g > 0
+            )[self.g]
+            * q,
+            0.0,
+        )
+        a_k = self.O_k - np.bincount(self.k, r, self.nk)
+        rho = a_k[self.k] * np.divide(
+            ew,
+            S_k[self.k],
+            out=np.zeros_like(ew),
+            where=S_k[self.k] > 0,
+        )
+        coef = self.O - r - rho
+        grad = np.empty(self.n_par)
+        for j, ix in enumerate(self.idx):
+            grad[self.off[j] : self.off[j + 1]] = np.bincount(
+                ix, coef, self.nlev[j]
+            )
+        if self.has_cpg:
+            grad[self.off[-1] :] = coef @ self.Xc
+        return L, grad
+
+
+def within_gene_log_lik(
+    levels,
+    group,
+    gene,
+    expected,
+    observed,
+    factors,
+    cpg=None,
+    is_cpg=None,
+    x=None,
+    genes=None,
+    per_gene=False,
+):
+    """Within-gene log-likelihood of given factors (see :class:`_WithinGene`).
+
+    ``factors``: family -> factor per level (not logged), for every
+    family of ``levels``. ``genes``: the genes scored (default all).
+    With ``per_gene``, the per-gene terms (length: number of genes).
+    """
+    m = _WithinGene(
+        levels,
+        group,
+        gene,
+        expected,
+        observed,
+        is_cpg=is_cpg if cpg is not None else None,
+        x=x,
+        fit_genes=genes,
+    )
+    theta = np.concatenate(
+        [np.log(np.asarray(factors[f], dtype=float)) for f in m.fam]
+        + ([np.asarray(cpg, dtype=float)] if m.has_cpg else [])
+    )
+    if not per_gene:
+        return m.value_grad(theta)[0]
+    lw = m.log_w(theta)
+    ew = m.E * np.exp(lw)
+    Dn = np.divide(
+        np.bincount(m.k, ew, m.nk),
+        m.E_k,
+        out=np.ones(m.nk),
+        where=m.E_k > 0,
+    )
+    q = ew / Dn[m.k]
+    T_g = np.bincount(m.g, q, m.ng)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        per_call = np.where(m.O > 0, m.O * np.log(q), 0.0)
+        lt = np.where(m.O_g > 0, m.O_g * np.log(T_g), 0.0)
+    return np.bincount(m.g, per_call, m.ng) - lt
+
+
+def _centring(n, sets):
+    """Matrix taking levels to deviations from a reference mean.
+
+    ``sets``: a list of level sets, or of ``(levels, reference)`` pairs:
+    each set's levels minus the mean of its reference levels (default
+    the set itself).
+    """
+    C = np.eye(n)
+    for st in sets:
+        st, ref = st if isinstance(st, tuple) else (st, st)
+        st, ref = np.asarray(st), np.asarray(ref)
+        C[np.ix_(st, ref)] -= 1.0 / len(ref)
+    return C
+
+
+def fit_site_weights_within(
+    levels,
+    group,
+    gene,
+    expected,
+    observed,
+    is_cpg=None,
+    x=None,
+    fit_genes=None,
+    priors=None,
+    cpg_prior=None,
+    centre_sets=None,
+    ridge_sd=1.0,
+    hessian=False,
+    fixed_levels=None,
+):
+    """Fit site-factor families jointly, within genes.
+
+    One Poisson model with a free rate per gene (profiled out: the
+    conditional likelihood of each gene's calls over its elements, see
+    :class:`_WithinGene`), so a factor carries only how calls fall
+    *within* genes; anything shared by a gene's elements -- its level --
+    stays with the covariates and ``r_g``. This replaces raking each
+    factor against the type rates across genes
+    (:func:`fit_site_weights`), where a factor correlated with gene
+    level (the single-exon distance bin) absorbs gene rate differences.
+
+    Parameters
+    ----------
+    levels : dict
+        Family name -> ``(level index per element, number of levels)``,
+        e.g. ``{"edge": (ebin, 8), "strand": (class*2+orient, 12)}``.
+    group : (n,) int
+        Normalisation group of each element (type, or type x assay).
+    gene : (n,) int
+    expected, observed : (n,) float
+        Expected calls before the factors; observed calls.
+    is_cpg, x : (n,) bool / float, optional
+        CpG C>T elements and their exon GC minus 0.5: adds the CpG term
+        ``exp(a1 x + a2 x^2)``.
+    fit_genes : array of int, optional
+        Genes whose calls are fitted (all by default); every element
+        still enters the normalisation ``D_k``.
+    priors : dict, optional
+        Family -> ``(mean, sd)`` per level, a Gaussian prior on the
+        family's log factors after centring (``centre_sets``); a family
+        without one gets ``N(0, ridge_sd^2)`` on each log factor.
+    cpg_prior : (mean, cov), optional
+        Gaussian prior on ``(a1, a2)``; None is flat.
+    centre_sets : dict, optional
+        Family -> list of level sets within which the factors are only
+        identified up to a common scale (the likelihood is invariant to
+        it): the prior compares the centred log factors with its mean,
+        and each set's factors are reported with an unweighted
+        geometric mean of 1. A set may be a ``(levels, reference)``
+        pair: the levels' log factors minus the mean over the
+        reference levels. Default: the whole family is one set.
+    ridge_sd : float
+        Prior sd of a family without ``priors`` (keeps a level the data
+        cannot identify at 1).
+    hessian : bool
+        Also return the penalised objective's Hessian (by finite
+        differences of the gradient).
+    fixed_levels : dict, optional
+        Family -> levels held at factor 1 (e.g. a level the within-gene
+        likelihood cannot identify, such as the distance bin of genes
+        with one coding exon, whose elements all share it).
+
+    Returns
+    -------
+    WithinGeneFit
+    """
+    from scipy.optimize import minimize
+
+    m = _WithinGene(
+        levels,
+        group,
+        gene,
+        expected,
+        observed,
+        is_cpg=is_cpg,
+        x=x,
+        fit_genes=fit_genes,
+    )
+    priors = priors or {}
+    centre_sets = centre_sets or {}
+    blocks = []  # (slice, C, mean, precision)
+    for j, f in enumerate(m.fam):
+        n = m.nlev[j]
+        sl = slice(m.off[j], m.off[j + 1])
+        if f in priors:
+            sets = centre_sets.get(f, [list(range(n))])
+            C = _centring(n, sets)
+            mean, sd = (np.asarray(v, dtype=float) for v in priors[f])
+            prec = np.where(
+                np.isfinite(sd) & (sd > 0),
+                1.0 / np.maximum(sd, 1e-12) ** 2,
+                0.0,
+            )
+            # A weak ridge on the raw log factors fixes each set's scale.
+            blocks.append((sl, C, mean, prec, 1e-6))
+        else:
+            blocks.append(
+                (
+                    sl,
+                    np.eye(n),
+                    np.zeros(n),
+                    np.full(n, 1.0 / ridge_sd**2),
+                    0.0,
+                )
+            )
+    if m.has_cpg and cpg_prior is not None:
+        cmean = np.asarray(cpg_prior[0], dtype=float)
+        cprec = np.linalg.inv(np.asarray(cpg_prior[1], dtype=float))
+    else:
+        cmean = cprec = None
+    n_obs = max(m.O.sum(), 1.0)
+    # A fixed level is tied to the mean of its family's reference levels
+    # (factor 1 after centring): theta = P @ free.
+    P = np.eye(m.n_par)
+    drop = []
+    for j, f in enumerate(m.fam):
+        sets = centre_sets.get(f, [list(range(m.nlev[j]))])
+        for lv in (fixed_levels or {}).get(f, ()):
+            ref = next(
+                (
+                    r
+                    for st, r in (
+                        x if isinstance(x, tuple) else (x, x)
+                        for x in sets
+                    )
+                    if lv in st
+                ),
+                list(range(m.nlev[j])),
+            )
+            ref = [r for r in ref if r != lv]
+            row = np.zeros(m.n_par)
+            row[m.off[j] + np.asarray(ref)] = 1.0 / len(ref)
+            P[m.off[j] + lv] = row
+            drop.append(m.off[j] + lv)
+    P = np.delete(P, drop, axis=1)
+
+    def objective_full(theta):
+        L, g = m.value_grad(theta)
+        val, grad = -L, -g
+        for sl, C, mean, prec, eps in blocks:
+            b = theta[sl]
+            d = C @ b - mean
+            val += (
+                0.5 * (prec * d * d).sum() + 0.5 * eps * (b * b).sum()
+            )
+            grad[sl] += C.T @ (prec * d) + eps * b
+        if cmean is not None:
+            d = theta[m.off[-1] :] - cmean
+            val += 0.5 * d @ cprec @ d
+            grad[m.off[-1] :] += cprec @ d
+        return val / n_obs, grad / n_obs
+
+    def objective(free):
+        val, grad = objective_full(P @ free)
+        return val, P.T @ grad
+
+    theta0 = np.zeros(m.n_par)
+    for sl, C, mean, prec, eps in blocks:
+        theta0[sl] = mean
+    if cmean is not None:
+        theta0[m.off[-1] :] = cmean
+    free0 = np.delete(theta0, drop)
+    res = minimize(
+        objective,
+        free0,
+        jac=True,
+        method="L-BFGS-B",
+        options={"maxiter": 2000, "gtol": 1e-9, "ftol": 1e-15},
+    )
+    free = res.x
+    theta = P @ free
+    H = None
+    if hessian:
+        h = 1e-5
+        nf = len(free)
+        H = np.empty((nf, nf))
+        for i in range(nf):
+            e = np.zeros(nf)
+            e[i] = h
+            H[:, i] = (
+                (objective(free + e)[1] - objective(free - e)[1])
+                * n_obs
+                / (2 * h)
+            )
+        H = 0.5 * (H + H.T)
+    factors = {}
+    for j, f in enumerate(m.fam):
+        b = theta[m.off[j] : m.off[j + 1]]
+        C = _centring(
+            m.nlev[j], centre_sets.get(f, [list(range(m.nlev[j]))])
+        )
+        factors[f] = np.exp(C @ b)
+    cpg = theta[m.off[-1] :] if m.has_cpg else np.zeros(2)
+    return WithinGeneFit(
+        factors=factors,
+        cpg=np.asarray(cpg, dtype=float),
+        log_lik=float(m.value_grad(theta)[0]),
+        n_calls=int(m.O.sum()),
+        hessian=H,
+        converged=bool(res.success),
+        expand=P,
+    )
+
+
+WITHIN_CENTRE = {
+    # The single-exon bin is held at 1 within genes; the family is
+    # reported relative to the mean of the multi-exon bins.
+    "distance": [(list(range(8)), list(range(7)))],
+    "edge": [list(range(8))],
+    "strand": [[2 * c, 2 * c + 1] for c in range(6)],
+}
+
+
+def fit_site_weights_within_sites(
+    dbin,
+    orient,
+    types,
+    expected,
+    call_rows,
+    call_alts,
+    gene,
+    distance="edge",
+    ebin=None,
+    cpg=None,
+    cpg_prior=None,
+    priors=None,
+    ridge_sd=1.0,
+):
+    """:func:`fit_site_weights_within` from per-site arrays.
+
+    The arguments of :func:`fit_site_weights` (sites x 3 alternates)
+    plus each site's ``gene`` and, for ``distance="edge"``, its
+    target-edge bin ``ebin`` (:func:`capture.target_edge_bins`).
+    Elements are summed into cells sharing every label the likelihood
+    reads, then the families are fitted jointly within genes:
+    ``distance`` ("junction": :data:`DIST_LABELS`, the single-exon bin
+    held at 1; "edge": the capture-target edge bins; None: none), the
+    strand factor and, with ``cpg = (exon, gene, x_of_exon)``, the CpG
+    term. ``priors``: family ("distance", "edge", "strand") ->
+    ``(mean, sd)`` of its centred log factors (:data:`WITHIN_CENTRE`).
+
+    Returns
+    -------
+    (SiteWeights, WithinGeneFit)
+        The weights (distance factor 1 unless ``distance="junction"``)
+        and the fit, whose ``factors["edge"]`` is the capture's edge
+        factor when ``distance="edge"``.
+    """
+    cls_orient = CLASS_OF[types] * 2 + np.asarray(orient)[:, None]
+    observed = np.zeros(types.shape)
+    np.add.at(observed, (call_rows, call_alts), 1.0)
+    keep = expected > 0
+    if (observed[~keep] > 0).any():
+        raise ValueError(
+            "A call sits on an element with no expectation."
+        )
+    gene = np.asarray(gene, dtype=np.int64)
+    if cpg is not None:
+        exon, _, x_of_exon = cpg
+        exon = np.asarray(exon, dtype=np.int64)
+        first = np.full(int(gene.max()) + 1, len(x_of_exon))
+        np.minimum.at(first, gene, exon)
+        is_ct = CPG_CT[types]
+        ex_el = np.where(is_ct, exon[:, None], first[gene][:, None])
+    else:
+        is_ct = np.zeros(types.shape, dtype=bool)
+        # No exons needed: the gene is the key's leading label.
+        ex_el = np.broadcast_to(gene[:, None], types.shape)
+        x_of_exon = np.zeros(1)
+    if distance == "junction":
+        lev = np.broadcast_to(np.asarray(dbin)[:, None], types.shape)
+    elif distance == "edge":
+        if ebin is None:
+            raise ValueError('distance="edge" needs ebin.')
+        lev = np.broadcast_to(np.asarray(ebin)[:, None], types.shape)
+    elif distance is None:
+        lev = np.zeros(types.shape, dtype=np.int64)
+    else:
+        raise ValueError(
+            f"distance: junction, edge or None, not {distance!r}"
+        )
+    key = (
+        ((ex_el.astype(np.int64) * 96 + types) * 12 + cls_orient) * 8
+        + lev
+    )[keep]
+    del ex_el
+    uniq, first_idx, inv = np.unique(
+        key, return_index=True, return_inverse=True
+    )
+    flat = np.flatnonzero(keep.ravel())[first_idx]
+    site = flat // 3
+    E = np.bincount(inv, expected[keep], len(uniq))
+    O = np.bincount(inv, observed[keep], len(uniq))
+    ty = types.ravel()[flat]
+    levels = {"strand": (cls_orient.ravel()[flat], 12)}
+    fixed = None
+    fam = {"junction": "distance", "edge": "edge"}.get(distance)
+    if fam is not None:
+        levels = {fam: (lev.ravel()[flat], 8), **levels}
+        if fam == "distance":
+            fixed = {"distance": [7]}
+    x_el = (
+        np.asarray(x_of_exon)[np.asarray(cpg[0])[site]]
+        if cpg is not None
+        else np.zeros(len(site))
+    )
+    fit = fit_site_weights_within(
+        levels,
+        ty,
+        gene[site],
+        E,
+        O,
+        is_cpg=is_ct.ravel()[flat] if cpg is not None else None,
+        x=x_el if cpg is not None else None,
+        priors=priors,
+        cpg_prior=cpg_prior,
+        centre_sets={f: WITHIN_CENTRE[f] for f in levels},
+        ridge_sd=ridge_sd,
+        fixed_levels=fixed,
+    )
+    sw = SiteWeights(
+        distance=(
+            fit.factors["distance"]
+            if fam == "distance"
+            else np.ones(8)
+        ),
+        strand=fit.factors["strand"],
+        pseudo_count=0.0,
+        n_calls=len(call_rows),
+        cpg=fit.cpg if cpg is not None else np.zeros(2),
+    )
+    return sw, fit
+
+
 def _variant_coding_routes(db, models, coding_in):
     """Each coding variant's routes with their sites, in route order.
 

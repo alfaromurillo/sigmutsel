@@ -27,6 +27,15 @@ against the BED padded by ``splice_padding`` bases.
 How ``g`` and ``s_out`` are estimated is up to the caller: ``g`` is
 best fitted within genes (each gene's calls over its exons), so that
 gene-level biology correlated with GC stays in the covariate model.
+
+An optional third factor, ``e(b(o))``, follows the read depth along a
+target: ``b(o)`` is the bin of the site's distance to the nearest edge
+of its (merged, unpadded) target interval, :data:`EDGE_LABELS` (the
+last bin holds every site outside the targets; an essential splice
+site inside the padded targets takes the first bin, being at the
+edge). It is fitted within genes with the site weights
+(:meth:`Model.estimate_site_weights`, ``method="within"``,
+``distance="edge"``).
 """
 
 import hashlib
@@ -36,6 +45,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+EDGE_EDGES = (3, 10, 20, 40, 70, 120)
+EDGE_LABELS = (
+    "1-3",
+    "4-10",
+    "11-20",
+    "21-40",
+    "41-70",
+    "71-120",
+    ">120",
+    "outside",
+)
 
 
 @dataclass
@@ -59,6 +80,9 @@ class CaptureTerritory:
     build : {"hg19", "hg38"}
         The BED's genome build: ``"hg19"`` lifts the (GRCh38) sites
         into it, ``"hg38"`` reads them as they are.
+    edge : sequence of float, optional
+        The target-edge factor, one value per :data:`EDGE_LABELS` bin;
+        None (the default) is no factor.
     """
 
     bed_path: str
@@ -67,6 +91,7 @@ class CaptureTerritory:
     log_g: tuple | None = None
     splice_padding: int = 10
     build: str = "hg19"
+    edge: tuple | None = None
 
     def __post_init__(self):
         if self.build not in ("hg19", "hg38"):
@@ -88,9 +113,18 @@ class CaptureTerritory:
                 )
             if np.any(np.diff(self.gc) <= 0):
                 raise ValueError("gc must be strictly increasing.")
+        if self.edge is not None:
+            self.edge = tuple(float(x) for x in self.edge)
+            if (
+                len(self.edge) != len(EDGE_LABELS)
+                or min(self.edge) <= 0
+            ):
+                raise ValueError(
+                    f"edge needs {len(EDGE_LABELS)} positive factors."
+                )
 
     def to_dict(self):
-        return {
+        d = {
             "bed_path": str(self.bed_path),
             "bed_sha1": _file_sha1(self.bed_path),
             "outside": float(self.outside),
@@ -99,6 +133,10 @@ class CaptureTerritory:
             "splice_padding": int(self.splice_padding),
             "build": self.build,
         }
+        # Only when set, so a territory without it keeps its label.
+        if self.edge is not None:
+            d["edge"] = list(self.edge)
+        return d
 
     @classmethod
     def from_dict(cls, d):
@@ -111,6 +149,7 @@ class CaptureTerritory:
             log_g=d.get("log_g"),
             splice_padding=d.get("splice_padding", 10),
             build=d.get("build", "hg19"),
+            edge=d.get("edge"),
         )
 
     def g_at(self, gc):
@@ -190,32 +229,10 @@ def splice_flat_index(models):
     return models.offsets[g] + pad[g] + sp["anchor"].to_numpy() - 1
 
 
-def capture_weights(models, capture, chain_path=None):
-    """Per-site observability ``T`` under ``capture``.
-
-    Returns
-    -------
-    (numpy.ndarray, numpy.ndarray)
-        Float weights over ``models.codes`` (padding 0) and over
-        ``models.splice`` rows. Cached next to the transcript models,
-        keyed on :meth:`CaptureTerritory.label`.
-    """
-    from .liftover import (
-        in_intervals,
-        lift_positions,
-        merged_bed_intervals,
-        read_chain,
-    )
+def _lifter(capture, chain_path=None):
+    """GRCh38 -> the capture BED's build, for arrays of positions."""
+    from .liftover import lift_positions, read_chain
     from .locations import location_liftover_chain_hg38_to_hg19
-
-    cache = None
-    if getattr(models, "directory", None) is not None:
-        cache = (
-            Path(models.directory) / f"capture_{capture.label()}.npz"
-        )
-        if cache.exists():
-            arrays = np.load(cache)
-            return arrays["coding_w"], arrays["splice_w"]
 
     if capture.build == "hg19":
         chain_path = Path(
@@ -230,15 +247,110 @@ def capture_weights(models, capture, chain_path=None):
         def lift(chroms, positions):
             return lift_positions(blocks, chroms, positions)
 
-    else:
+        return lift
 
-        def lift(chroms, positions):
-            chroms = np.array(
-                ["chr" + str(c).removeprefix("chr") for c in chroms],
-                dtype=object,
-            )
-            return chroms, np.asarray(positions, dtype=np.int64)
+    def lift(chroms, positions):
+        chroms = np.array(
+            ["chr" + str(c).removeprefix("chr") for c in chroms],
+            dtype=object,
+        )
+        return chroms, np.asarray(positions, dtype=np.int64)
 
+    return lift
+
+
+def target_edge_distance(merged, chroms, positions):
+    """Distance of 1-based positions to the nearest edge of their target.
+
+    1 is a target's first or last base; -1 marks a position outside
+    every interval of ``merged`` (:func:`liftover.merged_bed_intervals`).
+    """
+    pos0 = np.asarray(positions, dtype=np.int64) - 1
+    dist = np.full(len(pos0), -1, dtype=np.int64)
+    chroms = np.asarray(chroms, dtype=object)
+    for chrom in sorted(
+        {c for c in chroms.tolist() if c is not None}
+    ):
+        if chrom not in merged:
+            continue
+        starts, ends = merged[chrom]
+        sel = np.flatnonzero(chroms == chrom)
+        j = np.searchsorted(starts, pos0[sel], side="right") - 1
+        jc = np.clip(j, 0, None)
+        inside = (j >= 0) & (pos0[sel] >= 0) & (pos0[sel] < ends[jc])
+        d = np.minimum(
+            pos0[sel] - starts[jc] + 1, ends[jc] - pos0[sel]
+        )
+        dist[sel[inside]] = d[inside]
+    return dist
+
+
+def edge_bin(dist):
+    """Bin index into :data:`EDGE_LABELS` (-1, outside, is the last)."""
+    b = np.searchsorted(EDGE_EDGES, np.maximum(dist, 1), side="left")
+    b = np.minimum(b, len(EDGE_EDGES))
+    return np.where(dist > 0, b, len(EDGE_LABELS) - 1).astype(np.int8)
+
+
+def target_edge_bins(models, capture, chain_path=None):
+    """Edge bin of every coding flat position and splice site.
+
+    Returns ``(coding, splice)``: int8 arrays over ``models.codes``
+    (padding takes the outside bin) and ``models.splice`` rows (a splice
+    site inside the padded targets takes bin 0, outside the last).
+    """
+    from .liftover import in_intervals, merged_bed_intervals
+
+    lift = _lifter(capture, chain_path)
+    bed = _read_bed(capture.bed_path)
+    merged = merged_bed_intervals(bed, 0)
+    coding = np.flatnonzero(models.gpos >= 0)
+    chrom, pos = lift(models.chrom_of[coding], models.gpos[coding])
+    ok = pos > 0
+    dist = np.full(len(coding), -1, dtype=np.int64)
+    dist[ok] = target_edge_distance(merged, chrom[ok], pos[ok])
+    out_c = np.full(
+        len(models.codes), len(EDGE_LABELS) - 1, dtype=np.int8
+    )
+    out_c[coding] = edge_bin(dist)
+    sp = models.splice
+    sp_chrom = models.selection["chrom"].to_numpy()[
+        sp["gene"].to_numpy()
+    ]
+    chrom, pos = lift(sp_chrom, sp["gpos"].to_numpy())
+    inside = np.zeros(len(sp), dtype=bool)
+    ok = pos > 0
+    inside[ok] = in_intervals(
+        merged_bed_intervals(bed, capture.splice_padding),
+        chrom[ok],
+        pos[ok],
+    )
+    out_s = np.where(inside, 0, len(EDGE_LABELS) - 1).astype(np.int8)
+    return out_c, out_s
+
+
+def capture_weights(models, capture, chain_path=None):
+    """Per-site observability ``T`` under ``capture``.
+
+    Returns
+    -------
+    (numpy.ndarray, numpy.ndarray)
+        Float weights over ``models.codes`` (padding 0) and over
+        ``models.splice`` rows. Cached next to the transcript models,
+        keyed on :meth:`CaptureTerritory.label`.
+    """
+    from .liftover import in_intervals, merged_bed_intervals
+
+    cache = None
+    if getattr(models, "directory", None) is not None:
+        cache = (
+            Path(models.directory) / f"capture_{capture.label()}.npz"
+        )
+        if cache.exists():
+            arrays = np.load(cache)
+            return arrays["coding_w"], arrays["splice_w"]
+
+    lift = _lifter(capture, chain_path)
     bed = _read_bed(capture.bed_path)
 
     exon = exon_index(models)
@@ -273,6 +385,11 @@ def capture_weights(models, capture, chain_path=None):
     splice_w = capture.g_at(gc[anchor_exon]) * np.where(
         s_inside, 1.0, float(capture.outside)
     )
+    if capture.edge is not None:
+        e_c, e_s = target_edge_bins(models, capture, chain_path)
+        edge = np.asarray(capture.edge, dtype=float)
+        coding_w = coding_w * edge[e_c]
+        splice_w = splice_w * edge[e_s]
     if cache is not None:
         tmp = cache.with_name(f".{cache.stem}.{os.getpid()}.npz")
         np.savez_compressed(tmp, coding_w=coding_w, splice_w=splice_w)

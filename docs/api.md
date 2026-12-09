@@ -1534,6 +1534,9 @@ estimate_site_weights(
     pseudo_count=50.0,
     excluded_samples=None,
     cpg_term=None,
+    method='raking',
+    distance='junction',
+    priors=None,
 )
 ```
 
@@ -1564,6 +1567,26 @@ excluded_samples : collection of str, optional
     Tumors (QC-flagged) left out of the fit.
 cpg_term : None, "flat" or (mean, cov)
     The CpG C>T term, as above.
+method : {"raking", "within"}, default "raking"
+    ``"raking"``: the distance and strand factors raked against
+    the type rates across genes, with ``pseudo_count``
+    (:func:`site_weights.fit_site_weights`). ``"within"``: every
+    factor fitted jointly within genes, a Poisson model with a
+    free rate per gene
+    (:func:`site_weights.fit_site_weights_within_sites`), so no
+    factor can absorb a gene-level rate difference.
+distance : {"junction", "edge", None}, default "junction"
+    For ``method="within"``: the distance factor by exon
+    junction (:data:`site_weights.DIST_LABELS`, the single-exon
+    bin held at 1), by capture-target edge (the factor goes into
+    every assay's :class:`capture.CaptureTerritory` as ``edge``,
+    and the site weights' distance factor is 1; the assays must
+    share one target BED), or none.
+priors : dict, optional
+    For ``method="within"``: family ("distance", "edge",
+    "strand") -> ``(mean, sd)`` of its centred log factors, e.g.
+    a mean over cohorts and a shrinkage scale; a family without
+    one gets a N(0, 1) ridge on each log factor.
 
 Returns
 -------
@@ -3226,9 +3249,12 @@ One line each; `help(name)` or the source has the rest.
 | `capture.CaptureTerritory.label` | Short content hash (BED content included), for cache paths. |
 | `capture.CaptureTerritory.to_dict` |  |
 | `capture.capture_weights` | Per-site observability ``T`` under ``capture``. |
+| `capture.edge_bin` | Bin index into :data:`EDGE_LABELS` (-1, outside, is the last). |
 | `capture.exon_gc` | GC fraction of each exon (over its A/C/G/T coding bases). |
 | `capture.exon_index` | Exon number of every coding flat position (-1 for padding). |
 | `capture.splice_flat_index` | Flat index of the coding base each splice site hangs off. |
+| `capture.target_edge_bins` | Edge bin of every coding flat position and splice site. |
+| `capture.target_edge_distance` | Distance of 1-based positions to the nearest edge of their target. |
 | `channel_universe.TranscriptModels` | Chosen transcripts as flat arrays, one block per gene. |
 | `channel_universe.TranscriptModels.build` | Assemble models from a selection, GTF features and FASTA. |
 | `channel_universe.TranscriptModels.load` |  |
@@ -3554,8 +3580,11 @@ One line each; `help(name)` or the source has the rest.
 | `site_weights.SiteWeights.has_cpg` |  |
 | `site_weights.SiteWeights.label` | Short content hash, for cache paths. |
 | `site_weights.SiteWeights.to_dict` |  |
+| `site_weights.WithinGeneFit` | Result of :func:`fit_site_weights_within`. |
 | `site_weights.distance_bin` | Bin index into :data:`DIST_LABELS`. |
 | `site_weights.fit_site_weights` | Fit distance and strand factors by raking two margins. |
+| `site_weights.fit_site_weights_within` | Fit site-factor families jointly, within genes. |
+| `site_weights.fit_site_weights_within_sites` | :func:`fit_site_weights_within` from per-site arrays. |
 | `site_weights.genomic_context5` | Outer bases of the pentamers at genomic positions, 0..15 or 16. |
 | `site_weights.junction_distance` | Per flat position: distance along the CDS to the nearest junction. |
 | `site_weights.position_bins` | Distance bin and strand orientation of every flat position. |
@@ -3565,6 +3594,7 @@ One line each; `help(name)` or the source has the rest.
 | `site_weights.variant_route_contexts` | Per variant, the outer bases of each route's pentamer. |
 | `site_weights.variant_route_weights` | Per variant, the weight of each of its routes, in route order. |
 | `site_weights.weights_at` | Weights of substitutions: bins/orientations per site, types per alt. |
+| `site_weights.within_gene_log_lik` | Within-gene log-likelihood of given factors (see :class:`_WithinGene`). |
 | `spectrum_shrinkage.SpectrumShrinkage` | Per-cohort parameters of the floor and the hybrid. |
 | `spectrum_shrinkage.SpectrumShrinkage.from_dict` |  |
 | `spectrum_shrinkage.SpectrumShrinkage.label` |  |

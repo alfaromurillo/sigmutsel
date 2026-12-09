@@ -5888,7 +5888,13 @@ class Model:
 
     @record_call
     def estimate_site_weights(
-        self, pseudo_count=50.0, excluded_samples=None, cpg_term=None
+        self,
+        pseudo_count=50.0,
+        excluded_samples=None,
+        cpg_term=None,
+        method="raking",
+        distance="junction",
+        priors=None,
     ):
         """Fit per-cohort site weights and put them on the opportunity.
 
@@ -5916,6 +5922,26 @@ class Model:
             Tumors (QC-flagged) left out of the fit.
         cpg_term : None, "flat" or (mean, cov)
             The CpG C>T term, as above.
+        method : {"raking", "within"}, default "raking"
+            ``"raking"``: the distance and strand factors raked against
+            the type rates across genes, with ``pseudo_count``
+            (:func:`site_weights.fit_site_weights`). ``"within"``: every
+            factor fitted jointly within genes, a Poisson model with a
+            free rate per gene
+            (:func:`site_weights.fit_site_weights_within_sites`), so no
+            factor can absorb a gene-level rate difference.
+        distance : {"junction", "edge", None}, default "junction"
+            For ``method="within"``: the distance factor by exon
+            junction (:data:`site_weights.DIST_LABELS`, the single-exon
+            bin held at 1), by capture-target edge (the factor goes into
+            every assay's :class:`capture.CaptureTerritory` as ``edge``,
+            and the site weights' distance factor is 1; the assays must
+            share one target BED), or none.
+        priors : dict, optional
+            For ``method="within"``: family ("distance", "edge",
+            "strand") -> ``(mean, sd)`` of its centred log factors, e.g.
+            a mean over cohorts and a shrinkage scale; a family without
+            one gets a N(0, 1) ridge on each log factor.
 
         Returns
         -------
@@ -5930,6 +5956,8 @@ class Model:
         >>> weights = probe.estimate_site_weights(excluded_samples=excluded)
         >>> dataset.save_dataset("hnsc/HNSC_dataset", overwrite=True)
         """
+        import dataclasses
+
         from .channel_universe import (
             _coding_site_table,
             load_or_build_transcript_models,
@@ -5939,6 +5967,22 @@ class Model:
         from .estimate_presence import filter_passenger_genes_ensembl
         from .germline_mask import allele_keys, load_germline_mask
         from .site_weights import fit_site_weights, position_bins
+
+        if method not in ("raking", "within"):
+            raise ValueError(
+                f"method: raking or within, not {method!r}"
+            )
+        if method == "raking" and distance != "junction":
+            raise ValueError(
+                'method="raking" fits the junction distance.'
+            )
+        strip_edge = method == "within" and distance == "edge"
+
+        def _cap(c):
+            # The expectation the edge factor is fitted against has none.
+            return (
+                dataclasses.replace(c, edge=None) if strip_edge else c
+            )
 
         if self._mu_taus is None:
             logger.info(
@@ -6011,7 +6055,7 @@ class Model:
             assays = ds.assays
             core = np.zeros(types.shape)
             for name, tumors in groups.items():
-                cap = capture_weights(models, assays[name])[0]
+                cap = capture_weights(models, _cap(assays[name]))[0]
                 core += expected_of(
                     alive * cap[idx][:, None], mt.loc[tumors]
                 )
@@ -6019,7 +6063,7 @@ class Model:
             if ds.capture is not None:
                 # The capture observability is part of the opportunity
                 # the factors are fitted against (see :mod:`capture`).
-                cap = capture_weights(models, ds.capture)[0]
+                cap = capture_weights(models, _cap(ds.capture))[0]
                 alive = alive * cap[idx][:, None]
             core = expected_of(alive, mt)
         gene_ids = pd.Index(models.gene_ids)
@@ -6067,24 +6111,116 @@ class Model:
                 exon_gc(models, exon_all) - 0.5,
             )
             cpg_prior = None if cpg_term == "flat" else cpg_term
-        sw = fit_site_weights(
-            dbin,
-            orient,
-            types,
-            expected,
-            rows[good],
-            k[good],
-            pseudo_count=pseudo_count,
-            cpg=cpg,
-            cpg_prior=cpg_prior,
-        )
-        ds.set_site_weights(sw)
+        if method == "raking":
+            sw = fit_site_weights(
+                dbin,
+                orient,
+                types,
+                expected,
+                rows[good],
+                k[good],
+                pseudo_count=pseudo_count,
+                cpg=cpg,
+                cpg_prior=cpg_prior,
+            )
+            ds.set_site_weights(sw)
+        else:
+            sw = self._set_site_weights_within(
+                models,
+                idx,
+                gene,
+                dbin,
+                orient,
+                types,
+                expected,
+                rows[good],
+                k[good],
+                cpg,
+                cpg_prior,
+                distance,
+                priors,
+                groups is not None,
+            )
         logger.info(
             "Site weights from %d passenger calls: distance %s; strand %s",
             sw.n_calls,
             np.round(sw.distance, 3).tolist(),
             np.round(sw.strand, 3).tolist(),
         )
+        return sw
+
+    def _set_site_weights_within(
+        self,
+        models,
+        idx,
+        gene,
+        dbin,
+        orient,
+        types,
+        expected,
+        call_rows,
+        call_alts,
+        cpg,
+        cpg_prior,
+        distance,
+        priors,
+        with_assays,
+    ):
+        """The within-gene fit of :meth:`estimate_site_weights`, set."""
+        import dataclasses
+
+        from .capture import target_edge_bins
+        from .site_weights import fit_site_weights_within_sites
+
+        ds = self.dataset
+        ebin = None
+        if distance == "edge":
+            caps = ds.assays if with_assays else {"_": ds.capture}
+            if None in caps.values():
+                raise ValueError(
+                    'distance="edge" needs a capture territory.'
+                )
+            shas = {c.to_dict()["bed_sha1"] for c in caps.values()}
+            if len(shas) != 1:
+                raise NotImplementedError(
+                    'distance="edge" with assays on different target '
+                    "BEDs."
+                )
+            ebin = target_edge_bins(
+                models, next(iter(caps.values()))
+            )[0][idx]
+        sw, fit = fit_site_weights_within_sites(
+            dbin,
+            orient,
+            types,
+            expected,
+            call_rows,
+            call_alts,
+            gene,
+            distance=distance,
+            ebin=ebin,
+            cpg=cpg,
+            cpg_prior=cpg_prior,
+            priors=priors,
+        )
+        if distance == "edge":
+            edge = tuple(float(v) for v in fit.factors["edge"])
+            if with_assays:
+                params = ds._channel_universe or {}
+                ds.set_assays(
+                    ds.assay_of_tumor,
+                    {
+                        n: dataclasses.replace(c, edge=edge)
+                        for n, c in ds.assays.items()
+                    },
+                    primary=params.get("primary_assay"),
+                )
+            else:
+                ds.set_capture(
+                    dataclasses.replace(ds.capture, edge=edge)
+                )
+            logger.info("Capture edge factor: %s", np.round(edge, 3))
+        ds.set_site_weights(sw)
         return sw
 
     def has_channel_base_mus(self):

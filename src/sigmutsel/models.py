@@ -5895,6 +5895,7 @@ class Model:
         method="raking",
         distance="junction",
         priors=None,
+        edge_outside="fit",
     ):
         """Fit per-cohort site weights and put them on the opportunity.
 
@@ -5942,6 +5943,11 @@ class Model:
             "strand") -> ``(mean, sd)`` of its centred log factors, e.g.
             a mean over cohorts and a shrinkage scale; a family without
             one gets a N(0, 1) ridge on each log factor.
+        edge_outside : {"fit", "tied"}, default "fit"
+            For the edge factor: fit its outside-the-targets level
+            within genes, or tie it to the inside levels' mean so the
+            capture's outside sensitivity stands
+            (:func:`site_weights.fit_site_weights_within_sites`).
 
         Returns
         -------
@@ -6166,6 +6172,7 @@ class Model:
                 distance,
                 priors,
                 groups is not None,
+                edge_outside,
             )
         logger.info(
             "Site weights from %d passenger calls: distance %s; strand %s",
@@ -6192,6 +6199,7 @@ class Model:
         distance,
         priors,
         with_assays,
+        edge_outside="fit",
     ):
         """The within-gene fit of :meth:`estimate_site_weights`, set."""
         import dataclasses
@@ -6230,6 +6238,7 @@ class Model:
             cpg_prior=cpg_prior,
             priors=priors,
             call_groups=call_groups,
+            edge_outside=edge_outside,
         )
         if distance in ("edge", "both"):
             edge = tuple(float(v) for v in fit.factors["edge"])

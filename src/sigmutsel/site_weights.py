@@ -981,6 +981,7 @@ def fit_site_weights_within_sites(
     priors=None,
     ridge_sd=1.0,
     call_groups=None,
+    edge_outside="fit",
 ):
     """:func:`fit_site_weights_within` from per-site arrays.
 
@@ -995,6 +996,13 @@ def fit_site_weights_within_sites(
     strand factor and, with ``cpg = (exon, gene, x_of_exon)``, the CpG
     term. ``priors``: family ("distance", "edge", "strand") ->
     ``(mean, sd)`` of its centred log factors (:data:`WITHIN_CENTRE`).
+
+    ``edge_outside``: "fit" fits the edge factor's outside-the-targets
+    level within genes like the others; "tied" holds it at the inside
+    levels' mean, so the capture's outside sensitivity, fitted between
+    tumors, stands. Within genes the outside elements of a captured
+    gene are target flanks; a gene far from every target has none of
+    those, so a level fitted on flanks overstates it.
 
     With several assays, ``expected`` may carry a leading axis, one
     slice per group of tumors (groups x sites x 3), and
@@ -1072,12 +1080,18 @@ def fit_site_weights_within_sites(
     levels = {"strand": (cls_orient.ravel()[flat], 12)}
     fixed = None
     lev_c = lev.ravel()[flat]
+    if edge_outside not in ("fit", "tied"):
+        raise ValueError(
+            f"edge_outside: fit or tied, not {edge_outside!r}"
+        )
     if distance in ("edge", "both"):
         levels = {"edge": (lev_c % 8, 8), **levels}
+        if edge_outside == "tied":
+            fixed = {"edge": [7]}
     if distance in ("junction", "both"):
         j_c = lev_c // 8 if distance == "both" else lev_c
         levels = {"distance": (j_c, 8), **levels}
-        fixed = {"distance": [7]}
+        fixed = {**(fixed or {}), "distance": [7]}
     x_el = (
         np.asarray(x_of_exon)[np.asarray(cpg[0])[site]]
         if cpg is not None

@@ -1537,6 +1537,7 @@ estimate_site_weights(
     method='raking',
     distance='junction',
     priors=None,
+    edge_outside='fit',
 )
 ```
 
@@ -1587,6 +1588,11 @@ priors : dict, optional
     "strand") -> ``(mean, sd)`` of its centred log factors, e.g.
     a mean over cohorts and a shrinkage scale; a family without
     one gets a N(0, 1) ridge on each log factor.
+edge_outside : {"fit", "tied"}, default "fit"
+    For the edge factor: fit its outside-the-targets level
+    within genes, or tie it to the inside levels' mean so the
+    capture's outside sensitivity stands
+    (:func:`site_weights.fit_site_weights_within_sites`).
 
 Returns
 -------

@@ -267,6 +267,21 @@ def test_junction_and_edge_together():
     np.testing.assert_allclose(
         e - e.mean(), np.log(t) - np.log(t).mean(), atol=0.08
     )
+    _, tfit = fit_site_weights_within_sites(
+        dbin,
+        orient,
+        types,
+        E,
+        np.repeat(r, counts[r, a]),
+        np.repeat(a, counts[r, a]),
+        gene,
+        distance="both",
+        ebin=ebin,
+        ridge_sd=10,
+        edge_outside="tied",
+    )
+    e = np.log(tfit.factors["edge"])
+    assert e[7] == pytest.approx(e[:7].mean(), abs=1e-12)
 
 
 def test_target_edge_distance_and_bins():

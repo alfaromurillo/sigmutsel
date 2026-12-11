@@ -1376,3 +1376,24 @@ def test_in_intervals_matches_a_direct_scan():
             expected[i] = bool(((s <= p - 1) & (p - 1 < e)).any())
 
     assert (in_intervals(merged, chroms, pos) == expected).all()
+
+
+def test_write_atomic_renames_into_place(tmp_path):
+    """A cache file is written whole under a temporary name, then renamed."""
+    import pandas as pd
+
+    from sigmutsel.channel_universe import _write_atomic
+
+    path = tmp_path / "syn.csv"
+    pd.DataFrame({"a": [1, 2]}).to_csv(path)
+    seen = []
+
+    def write(tmp):
+        # the old file stays whole while the new one is written
+        seen.append(pd.read_csv(path, index_col=0).shape)
+        pd.DataFrame({"a": [1, 2, 3]}).to_csv(tmp)
+
+    _write_atomic(path, write)
+    assert seen == [(2, 1)]
+    assert pd.read_csv(path, index_col=0).shape == (3, 1)
+    assert [p.name for p in tmp_path.iterdir()] == ["syn.csv"]

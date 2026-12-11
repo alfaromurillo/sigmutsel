@@ -438,6 +438,21 @@ def select_transcripts(transcripts, features, fasta, keep_ids=None):
 # ---------------------------------------------------------------------
 
 
+def _write_atomic(path, write):
+    """Write ``path`` through ``write(tmp)`` and an atomic rename.
+
+    Cache files are built by whichever process needs them first, and
+    several may build the same one at once. Written in place, a second
+    builder truncates a file that a reader already trusts (an empty or
+    partial CSV); renamed into place, a reader sees the old or the new
+    file whole.
+    """
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    write(tmp)
+    os.replace(tmp, path)
+
+
 class TranscriptModels:
     """Chosen transcripts as flat arrays, one block per gene.
 
@@ -572,11 +587,16 @@ class TranscriptModels:
     def save(self, directory):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        # models.npz goes last and atomically: a reader that finds it
-        # (the cache test in load_or_build_transcript_models) finds the
-        # other two complete, even with several processes building.
-        self.selection.to_csv(directory / "transcripts.csv")
-        self.splice.to_parquet(directory / "splice_sites.parquet")
+        # models.npz goes last: a reader that finds it (the cache test in
+        # load_or_build_transcript_models) finds the other two complete,
+        # and every file is renamed into place, so another process
+        # building the same models never truncates one being read.
+        _write_atomic(
+            directory / "transcripts.csv", self.selection.to_csv
+        )
+        _write_atomic(
+            directory / "splice_sites.parquet", self.splice.to_parquet
+        )
         tmp = directory / f".models.{os.getpid()}.npz"
         np.savez_compressed(
             tmp,
@@ -1712,11 +1732,16 @@ def channel_opportunity(
                 report["splice_sites_in_unpadded_territory"] = int(
                     unpadded.sum()
                 )
+        # report.json last, the cache test; each file renamed into
+        # place, so a second builder never truncates one being read.
         directory.mkdir(parents=True, exist_ok=True)
         for name in names:
-            tables[name].to_csv(directory / f"{name}.csv")
-        (directory / "report.json").write_text(
-            json.dumps(report, indent=2)
+            _write_atomic(
+                directory / f"{name}.csv", tables[name].to_csv
+            )
+        _write_atomic(
+            directory / "report.json",
+            lambda tmp: tmp.write_text(json.dumps(report, indent=2)),
         )
 
     # Genes with no site at all have no opportunity to model.

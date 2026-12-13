@@ -1575,7 +1575,10 @@ method : {"raking", "within"}, default "raking"
     factor fitted jointly within genes, a Poisson model with a
     free rate per gene
     (:func:`site_weights.fit_site_weights_within_sites`), so no
-    factor can absorb a gene-level rate difference.
+    factor can absorb a gene-level rate difference. A call on a
+    site or allele the opportunity gives no expectation (outside
+    an assay's observable territory, say) cannot enter that
+    likelihood: it is left out, with a warning giving the count.
 distance : {"junction", "edge", "both", None}, default "junction"
     For ``method="within"``: the distance factor by exon
     junction (:data:`site_weights.DIST_LABELS`, the single-exon

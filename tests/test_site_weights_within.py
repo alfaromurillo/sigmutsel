@@ -228,6 +228,53 @@ def test_proportional_assay_groups_change_nothing():
         )
 
 
+def test_calls_without_expectation_raise_or_are_dropped(caplog):
+    # Sites outside the observable territory (expectation 0) that
+    # still carry calls: refused by default; with unobservable="drop"
+    # the fit is the fit without those calls, which n_calls counts.
+    rng = np.random.default_rng(13)
+    n_sites, n_genes = 6_000, 60
+    gene = np.sort(rng.integers(0, n_genes, n_sites))
+    dbin = rng.integers(0, 7, n_sites)
+    orient = rng.integers(0, 2, n_sites)
+    types = rng.integers(0, 96, (n_sites, 3))
+    E = rng.gamma(1.0, 1.0, (n_sites, 3)) * 0.2
+    counts = rng.poisson(
+        E * rng.gamma(2.0, 1.0, n_genes)[gene][:, None]
+    )
+    r, a = np.nonzero(counts)
+    rows = np.repeat(r, counts[r, a])
+    alts = np.repeat(a, counts[r, a])
+    dark = np.unique(rows)[:25]
+    E[dark] = 0.0
+    lost = np.isin(rows, dark)
+    args = (dbin, orient, types, E)
+    with pytest.raises(ValueError, match="no expectation"):
+        fit_site_weights_within_sites(
+            *args, rows, alts, gene, distance="junction"
+        )
+    with caplog.at_level("WARNING", logger="sigmutsel.site_weights"):
+        dropped, _ = fit_site_weights_within_sites(
+            *args,
+            rows,
+            alts,
+            gene,
+            distance="junction",
+            unobservable="drop",
+        )
+    assert f"{int(lost.sum())} of {len(rows)} calls" in caplog.text
+    clean, _ = fit_site_weights_within_sites(
+        *args, rows[~lost], alts[~lost], gene, distance="junction"
+    )
+    assert dropped.n_calls == clean.n_calls == int((~lost).sum())
+    np.testing.assert_allclose(dropped.distance, clean.distance)
+    np.testing.assert_allclose(dropped.strand, clean.strand)
+    with pytest.raises(ValueError, match="unobservable"):
+        fit_site_weights_within_sites(
+            *args, rows, alts, gene, unobservable="ignore"
+        )
+
+
 def test_junction_and_edge_together():
     rng = np.random.default_rng(11)
     n_sites, n_genes = 60_000, 300

@@ -27,12 +27,15 @@ the model changes: the weights enter through the opportunity tables
 per-route weights of each variant (:func:`variant_route_weights`).
 """
 
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
 from .constants import canonical_types_order
+
+logger = logging.getLogger(__name__)
 
 DIST_EDGES = (3, 10, 20, 40, 70, 120)
 DIST_LABELS = (
@@ -982,6 +985,7 @@ def fit_site_weights_within_sites(
     ridge_sd=1.0,
     call_groups=None,
     edge_outside="fit",
+    unobservable="raise",
 ):
     """:func:`fit_site_weights_within` from per-site arrays.
 
@@ -1009,6 +1013,12 @@ def fit_site_weights_within_sites(
     ``call_groups`` gives each call's group: each (type, group) is
     then renormalised on its own, as each assay's opportunity is.
 
+    ``unobservable``: what to do with a call on an element whose
+    expectation is 0 (its site outside the observable territory, or
+    its allele masked), which the likelihood cannot hold. "raise"
+    refuses it; "drop" leaves it out of the fit, logging how many, and
+    the weights' ``n_calls`` counts only the calls fitted.
+
     Returns
     -------
     (SiteWeights, WithinGeneFit)
@@ -1024,13 +1034,34 @@ def fit_site_weights_within_sites(
     elif call_groups is None:
         raise ValueError("Grouped expectations need call_groups.")
     n_groups = expected.shape[0]
+    if unobservable not in ("raise", "drop"):
+        raise ValueError(
+            f"unobservable: raise or drop, not {unobservable!r}"
+        )
+    call_rows = np.asarray(call_rows)
+    call_alts = np.asarray(call_alts)
+    call_groups = np.asarray(call_groups)
+    seen = expected[call_groups, call_rows, call_alts] > 0
+    if not seen.all():
+        if unobservable == "raise":
+            raise ValueError(
+                f"{int((~seen).sum())} call(s) sit on elements with no "
+                'expectation (pass unobservable="drop" to leave them '
+                "out)."
+            )
+        logger.warning(
+            "Site weights: %d of %d calls sit on elements with no "
+            "expectation (outside the observable territory, or on a "
+            "masked allele); left out of the fit.",
+            int((~seen).sum()),
+            len(seen),
+        )
+        call_rows = call_rows[seen]
+        call_alts = call_alts[seen]
+        call_groups = call_groups[seen]
     observed = np.zeros(expected.shape)
     np.add.at(observed, (call_groups, call_rows, call_alts), 1.0)
     keep = expected > 0
-    if (observed[~keep] > 0).any():
-        raise ValueError(
-            "A call sits on an element with no expectation."
-        )
     gene = np.asarray(gene, dtype=np.int64)
     if cpg is not None:
         exon, _, x_of_exon = cpg
